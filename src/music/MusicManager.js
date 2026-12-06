@@ -253,12 +253,17 @@ class GuildQueue {
 
     try {
       const targetBitrate = this.voiceChannel?.bitrate || 96000;
-      const resource = track.createAudioResource({
+      const resource = await track.createAudioResource({
         initialVolume: this.volume,
         filterName: this.activeFilter,
         seekSeconds: 0,
         targetBitrate
       });
+
+      if (this.destroyed || this.currentTrack !== track) {
+        track.cleanup();
+        return;
+      }
 
       this.currentResource = resource;
       this.player.play(resource);
@@ -286,7 +291,7 @@ class GuildQueue {
       const elapsed = this.getElapsedSeconds();
       const targetBitrate = this.voiceChannel?.bitrate || 96000;
       try {
-        const resource = this.currentTrack.createAudioResource({
+        const resource = await this.currentTrack.createAudioResource({
           initialVolume: this.volume,
           filterName: this.activeFilter,
           seekSeconds: this.currentTrack.isLive ? 0 : elapsed,

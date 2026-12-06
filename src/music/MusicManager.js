@@ -241,6 +241,7 @@ class GuildQueue {
   processQueue() {
     if (this.destroyed || this.currentTrack) return;
     if (this.tracks.length === 0) {
+      this.updateVoiceStatus('');
       this.startIdleTimer();
       this.saveState();
       return;
@@ -276,6 +277,7 @@ class GuildQueue {
 
       this.currentResource = resource;
       this.player.play(resource);
+      this.updateVoiceStatusForTrack(track);
       this.scheduleCrossfade();
     } catch (err) {
       console.error('Error starting track playback:', err);
@@ -331,6 +333,7 @@ class GuildQueue {
     this.isPaused = true;
     this.pausedAt = Date.now();
     this.clearCrossfadeTimer();
+    this.updateVoiceStatus(`⏸️ Paused: ${this.currentTrack.title}`);
     return true;
   }
 
@@ -340,6 +343,7 @@ class GuildQueue {
     this.totalPausedDuration += Date.now() - this.pausedAt;
     this.pausedAt = null;
     this.player.unpause();
+    this.updateVoiceStatusForTrack(this.currentTrack);
     this.scheduleCrossfade();
     return true;
   }
@@ -354,6 +358,7 @@ class GuildQueue {
     this.currentResource = null;
     this.pausedDueToAlone = false;
     this.player.stop(true);
+    this.updateVoiceStatus('');
     this.saveState();
 
     if (guildSettings.get(this.guildId).stay247 && !forceLeave) return;
@@ -479,6 +484,7 @@ class GuildQueue {
         this.playbackStartTime = Date.now() - (this.crossfadeSeconds * 1000);
         this.pausedAt = null;
         this.totalPausedDuration = 0;
+        this.updateVoiceStatusForTrack(nextTrack);
         this.saveState();
         this.scheduleCrossfade();
       });
@@ -557,9 +563,28 @@ class GuildQueue {
     });
   }
 
+  updateVoiceStatusForTrack(track) {
+    if (!track) return this.updateVoiceStatus('');
+    const artist = track.uploader && track.uploader !== 'Unknown Artist' ? ` — ${track.uploader}` : '';
+    this.updateVoiceStatus(`🎵 ${track.title}${artist}`);
+  }
+
+  updateVoiceStatus(status) {
+    const channelId = this.voiceChannel?.id;
+    const rest = this.voiceChannel?.client?.rest;
+    if (!channelId || !rest || typeof rest.put !== 'function') return;
+
+    const cleanStatus = status ? String(status).slice(0, 120) : '';
+    rest.put(`/channels/${channelId}/voice-status`, {
+      body: { status: cleanStatus }
+    }).catch(() => {});
+  }
+
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+
+    this.updateVoiceStatus('');
 
     this.resetIdleTimer();
     this.clearCrossfadeTimer();

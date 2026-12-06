@@ -12,12 +12,10 @@ module.exports = {
         .setDescription('Audio effect filter to apply')
         .setRequired(true)
         .addChoices(
-          { name: 'Normal / Off (Standard)', value: 'off' },
-          { name: 'Bass Boost (+10dB Lows)', value: 'bassboost' },
-          { name: 'Nightcore (1.25x Speed & Pitch)', value: 'nightcore' },
-          { name: '8D Spatial Audio (Surround Pan)', value: '8d' },
-          { name: 'Lo-Fi Chill (Warm Analog)', value: 'lofi' },
-          { name: 'Vaporwave (Slowed + Reverb)', value: 'vaporwave' }
+          ...Object.entries(AUDIO_FILTERS).slice(0, 25).map(([value, info]) => ({
+            name: `${info.emoji} ${info.name}`.slice(0, 100),
+            value
+          }))
         )
     ),
 

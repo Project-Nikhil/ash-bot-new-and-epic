@@ -20,6 +20,7 @@ class GuildSettings {
       loopMode: 'off',
       activeFilter: 'off',
       autoDj: false,
+      crossfadeSeconds: 0,
       savedQueue: [],
       lastPlaybackPosition: 0
     };

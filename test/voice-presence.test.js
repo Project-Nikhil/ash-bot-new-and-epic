@@ -160,6 +160,10 @@ test('slash commands control the same player through buffering, pause, skip and 
   await run('skip');
   assert.equal(queue.currentTrack, tracks[1]);
   await run('autodj', true);
+  await run('crossfade', true);
+  assert.equal(queue.crossfadeSeconds, 5);
+  await run('crossfade', false);
+  assert.equal(queue.crossfadeSeconds, 0);
   await run('stop');
   assert.equal(queue.player.state.status, 'idle');
   assert.equal(queue.destroyed, false);

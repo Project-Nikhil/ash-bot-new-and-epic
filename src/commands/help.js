@@ -46,6 +46,7 @@ module.exports = {
             '`/volume <1-100>` — Adjust playback volume\n' +
             '`/loop [mode]` — Repeat track, repeat queue, or turn off\n' +
             '`/filter <name>` — Apply Bass Boost, Nightcore, 8D Spatial, Lo-Fi, or Vaporwave\n' +
+            '`/crossfade [enabled] [seconds]` — Enable/disable smooth auto-crossfade between songs\n' +
             '`/247 [enabled]` — Keep the bot inside your voice channel 24/7\n' +
             '`/autodj [enabled]` — Auto-queue related tracks when the queue runs dry',
           inline: false
@@ -106,6 +107,7 @@ module.exports = {
             `\`${config.prefix}volume <1-100>\` — Adjust playback volume\n` +
             `\`${config.prefix}loop [mode]\` — Repeat track, repeat queue, or off\n` +
             `\`${config.prefix}filter <name>\` — Apply Bass Boost, Nightcore, 8D, Lo-Fi, Vaporwave\n` +
+            `\`${config.prefix}crossfade [on|off|seconds]\` — Toggle auto-crossfade between songs\n` +
             `\`${config.prefix}247 [enabled]\` — Keep bot in voice channel 24/7\n` +
             `\`${config.prefix}autodj [enabled]\` — Auto-queue related music when queue is empty`,
           inline: false

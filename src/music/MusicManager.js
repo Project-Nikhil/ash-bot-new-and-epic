@@ -32,6 +32,9 @@ class GuildQueue {
 
     this.activeFilter = 'off';
     this.autoDj = false;
+    this.crossfadeSeconds = 0;
+    this.crossfadeTimer = null;
+    this.crossfading = false;
     this.recentTracks = [];
     this.playbackStartTime = null;
     this.pausedAt = null;
@@ -46,6 +49,7 @@ class GuildQueue {
       if (saved.loopMode) this.loopMode = saved.loopMode;
       if (saved.activeFilter) this.activeFilter = saved.activeFilter;
       if (typeof saved.autoDj === 'boolean') this.autoDj = saved.autoDj;
+      if (typeof saved.crossfadeSeconds === 'number') this.crossfadeSeconds = saved.crossfadeSeconds;
     }
 
     this.player = createAudioPlayer();
@@ -165,6 +169,8 @@ class GuildQueue {
 
   async handleTrackEnd(resource) {
     if (this.destroyed) return;
+    this.clearCrossfadeTimer();
+    this.crossfading = false;
     const finished = this.currentTrack;
     const playbackDuration = resource?.playbackDuration || 0;
     const repeat = !this.skipRepeat && !finished?.playbackError && playbackDuration > 0;
@@ -225,6 +231,8 @@ class GuildQueue {
 
     if (isIdle) {
       this.processQueue();
+    } else {
+      this.scheduleCrossfade();
     }
 
     return { addedCount: toAdd.length, playlistCapped, queueCapped, queueFull: false };
@@ -257,7 +265,8 @@ class GuildQueue {
         initialVolume: this.volume,
         filterName: this.activeFilter,
         seekSeconds: 0,
-        targetBitrate
+        targetBitrate,
+        useCrossfade: this.crossfadeSeconds > 0
       });
 
       if (this.destroyed || this.currentTrack !== track) {
@@ -267,6 +276,7 @@ class GuildQueue {
 
       this.currentResource = resource;
       this.player.play(resource);
+      this.scheduleCrossfade();
     } catch (err) {
       console.error('Error starting track playback:', err);
       if (this.textChannel) {
@@ -295,7 +305,8 @@ class GuildQueue {
           initialVolume: this.volume,
           filterName: this.activeFilter,
           seekSeconds: this.currentTrack.isLive ? 0 : elapsed,
-          targetBitrate
+          targetBitrate,
+          useCrossfade: this.crossfadeSeconds > 0
         });
 
         this.currentResource = resource;
@@ -303,6 +314,7 @@ class GuildQueue {
         this.playbackStartTime = Date.now() - (elapsed * 1000);
         this.pausedAt = this.isPaused ? Date.now() : null;
         this.totalPausedDuration = 0;
+        this.scheduleCrossfade();
       } catch (err) {
         this.currentTrack.cleanup();
         throw err;
@@ -318,6 +330,7 @@ class GuildQueue {
     if (status !== AudioPlayerStatus.Buffering && status !== AudioPlayerStatus.AutoPaused && !this.player.pause()) return false;
     this.isPaused = true;
     this.pausedAt = Date.now();
+    this.clearCrossfadeTimer();
     return true;
   }
 
@@ -327,10 +340,13 @@ class GuildQueue {
     this.totalPausedDuration += Date.now() - this.pausedAt;
     this.pausedAt = null;
     this.player.unpause();
+    this.scheduleCrossfade();
     return true;
   }
 
   stop(forceLeave = false) {
+    this.clearCrossfadeTimer();
+    this.crossfading = false;
     this.recommendationRequest = null;
     this.tracks = [];
     this.currentTrack?.cleanup();
@@ -345,9 +361,132 @@ class GuildQueue {
   }
 
   skip() {
+    this.clearCrossfadeTimer();
+    this.crossfading = false;
     if (this.player.state.status === AudioPlayerStatus.Idle) return false;
     this.skipRepeat = true;
     return this.player.stop(true);
+  }
+
+  setCrossfade(seconds) {
+    const val = Number(seconds);
+    this.crossfadeSeconds = Number.isFinite(val) ? Math.max(0, Math.min(12, val)) : 0;
+    guildSettings.set(this.guildId, { crossfadeSeconds: this.crossfadeSeconds });
+    this.scheduleCrossfade();
+    return this.crossfadeSeconds;
+  }
+
+  clearCrossfadeTimer() {
+    if (this.crossfadeTimer) {
+      clearTimeout(this.crossfadeTimer);
+      this.crossfadeTimer = null;
+    }
+  }
+
+  scheduleCrossfade() {
+    this.clearCrossfadeTimer();
+    if (
+      this.destroyed ||
+      this.isPaused ||
+      this.pausedDueToAlone ||
+      this.crossfading ||
+      this.crossfadeSeconds <= 0 ||
+      !this.currentTrack ||
+      this.currentTrack.isLive ||
+      !this.currentTrack.activeCrossfadeStream
+    ) {
+      return;
+    }
+
+    const hasNext = this.tracks.length > 0 || this.loopMode === 'track';
+    if (!hasNext) return;
+
+    const speedFactor = AUDIO_FILTERS[this.activeFilter]?.speedFactor || 1.0;
+    const effectiveDuration = this.currentTrack.duration / speedFactor;
+    if (!effectiveDuration || effectiveDuration <= this.crossfadeSeconds * 2) return;
+
+    const remainingSec = effectiveDuration - this.getElapsedSeconds() - this.crossfadeSeconds;
+    const delayMs = Math.max(200, remainingSec * 1000);
+
+    this.crossfadeTimer = setTimeout(() => {
+      this.triggerCrossfade().catch((err) => {
+        console.warn('[Crossfade Error]:', err.message);
+        this.crossfading = false;
+      });
+    }, delayMs);
+  }
+
+  async triggerCrossfade() {
+    if (
+      this.destroyed ||
+      this.isPaused ||
+      this.pausedDueToAlone ||
+      this.crossfading ||
+      this.crossfadeSeconds <= 0 ||
+      !this.currentTrack ||
+      !this.currentTrack.activeCrossfadeStream
+    ) {
+      return;
+    }
+
+    let nextTrack = null;
+    let shiftedFromQueue = false;
+    if (this.loopMode === 'track') {
+      nextTrack = this.currentTrack;
+    } else if (this.tracks.length > 0) {
+      nextTrack = this.tracks.shift();
+      shiftedFromQueue = true;
+    }
+
+    if (!nextTrack) return;
+
+    this.crossfading = true;
+    const outgoingTrack = this.currentTrack;
+    const cfStream = outgoingTrack.activeCrossfadeStream;
+
+    try {
+      const nextProc = await nextTrack.spawnPcmProcess({
+        filterName: this.activeFilter,
+        seekSeconds: 0
+      });
+
+      if (this.destroyed || this.isPaused || outgoingTrack !== this.currentTrack || cfStream.isClosed) {
+        try { nextProc.kill('SIGKILL'); } catch (_) {}
+        if (shiftedFromQueue) this.tracks.unshift(nextTrack);
+        this.crossfading = false;
+        return;
+      }
+
+      cfStream.startCrossfade(nextProc, this.crossfadeSeconds, () => {
+        if (this.destroyed) return;
+        this.crossfading = false;
+
+        if (outgoingTrack.title) {
+          this.recentTracks.push(outgoingTrack.title);
+          if (this.recentTracks.length > 20) this.recentTracks.shift();
+        }
+        if (this.loopMode === 'queue' && outgoingTrack !== nextTrack) {
+          this.tracks.push(outgoingTrack);
+        }
+
+        // Transfer stream ownership cleanly to the incoming track
+        nextTrack.activeCrossfadeStream = cfStream;
+        nextTrack.activeFfmpeg = nextProc;
+        outgoingTrack.activeCrossfadeStream = null;
+        outgoingTrack.activeFfmpeg = null;
+
+        this.currentTrack = nextTrack;
+        this.playbackStartTime = Date.now() - (this.crossfadeSeconds * 1000);
+        this.pausedAt = null;
+        this.totalPausedDuration = 0;
+        this.saveState();
+        this.scheduleCrossfade();
+      });
+    } catch (err) {
+      this.crossfading = false;
+      if (shiftedFromQueue) this.tracks.unshift(nextTrack);
+      console.warn('[Crossfade] Could not pre-load next track:', err.message);
+    }
   }
 
   setVolume(volume) {
@@ -423,6 +562,7 @@ class GuildQueue {
     this.destroyed = true;
 
     this.resetIdleTimer();
+    this.clearCrossfadeTimer();
     if (this.aloneTimer) { clearTimeout(this.aloneTimer); this.aloneTimer = null; }
     clearTimeout(this.disconnectTimer);
 

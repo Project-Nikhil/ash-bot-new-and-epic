@@ -199,7 +199,7 @@ async function searchSoundCloud(query, limit = 5) {
   const tracks = [];
 
   for (const item of collection) {
-    if (!item || item.policy === 'BLOCK') continue;
+    if (!item || item.policy === 'BLOCK' || item.policy === 'SNIP') continue;
     const streamUrl = await resolveSoundCloudStream(item, clientId).catch(() => null);
     if (!streamUrl) continue;
 

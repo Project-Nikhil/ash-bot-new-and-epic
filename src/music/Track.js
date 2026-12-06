@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const { PassThrough } = require('stream');
 const { createAudioResource, StreamType } = require('@discordjs/voice');
 const { isSpotifyUrl, getSpotifyTracks } = require('./spotify');
 const { AUDIO_FILTERS } = require('./filters');
@@ -69,10 +70,12 @@ class Track {
     this.isLive = Boolean(isLive || duration === 0);
     this.streamUrl = streamUrl || null;
     this.searchQuery = searchQuery || null;
+    this.playbackError = null;
 
     // Reference to active ffmpeg process & crossfade wrapper
     this.activeFfmpeg = null;
     this.activeCrossfadeStream = null;
+    this.activeBufferStream = null;
   }
 
   /**
@@ -261,9 +264,13 @@ class Track {
     }
 
     const ffmpegArgs = [
+      '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       '-reconnect', '1',
       '-reconnect_streamed', '1',
-      '-reconnect_delay_max', '5'
+      '-reconnect_at_eof', '1',
+      '-reconnect_on_network_error', '1',
+      '-reconnect_delay_max', '5',
+      '-rw_timeout', '15000000'
     ];
 
     if (seekSeconds > 0) {
@@ -303,7 +310,12 @@ class Track {
 
     ffmpegProc.on('close', (code) => {
       if (code !== 0 && code !== null) {
-        if (ffmpegStderr) console.error(`[FFmpeg Error Code ${code}]:`, ffmpegStderr.trim());
+        const msg = ffmpegStderr.trim() || `FFmpeg exited with code ${code}`;
+        console.error(`[FFmpeg Error Code ${code}]:`, msg);
+        this.playbackError = msg;
+        if (this.activeBufferStream && !this.activeBufferStream.destroyed) {
+          this.activeBufferStream.destroy(new Error(msg));
+        }
       }
       if (this.activeFfmpeg === ffmpegProc) {
         this.activeFfmpeg = null;
@@ -321,14 +333,21 @@ class Track {
    */
   async createAudioResource({ initialVolume = 80, filterName = 'off', seekSeconds = 0, useCrossfade = false } = {}) {
     this.cleanup();
+    this.playbackError = null;
 
     const ffmpegProc = await this.spawnPcmProcess({ filterName, seekSeconds });
 
-    let stream = ffmpegProc.stdout;
+    let stream;
     if (useCrossfade) {
       const cfStream = new CrossfadeStream(ffmpegProc);
       this.activeCrossfadeStream = cfStream;
       stream = cfStream;
+    } else {
+      // 2MB PCM buffer (~10.6s at 48kHz stereo) prevents CDN micro-stalls from dropping AudioPlayer to Idle
+      const bufferStream = new PassThrough({ highWaterMark: 2 * 1024 * 1024 });
+      this.activeBufferStream = bufferStream;
+      ffmpegProc.stdout.pipe(bufferStream);
+      stream = bufferStream;
     }
 
     const resource = createAudioResource(stream, {
@@ -347,6 +366,13 @@ class Track {
    * Cleanly terminates active FFmpeg child process and crossfade stream
    */
   cleanup() {
+    if (this.activeBufferStream) {
+      const buf = this.activeBufferStream;
+      this.activeBufferStream = null;
+      try {
+        buf.destroy();
+      } catch (_) {}
+    }
     if (this.activeCrossfadeStream) {
       const cf = this.activeCrossfadeStream;
       this.activeCrossfadeStream = null;

@@ -360,6 +360,42 @@ const AUDIO_FILTERS = {
     ffmpeg: 'vibrato=f=5.0:d=0.4',
     speedFactor: 1.0,
     cpuLoad: 'Low'
+  },
+
+  outside_club: {
+    name: 'Outside the Club',
+    emoji: '🚪',
+    description: 'Muffled wall occlusion with heavy sub-bass and distant hall decay',
+    ffmpeg:
+      eq(lowPass(260, 4), lowShelf(75, 8, 0.6)) +
+      ',' +
+      reverb({ delays: [43, 73, 113, 167], rt60: 2.0, wet: 0.35 }),
+    speedFactor: 1.0,
+    cpuLoad: 'Medium'
+  },
+
+  car_cabin: {
+    name: 'Car Cabin Audio',
+    emoji: '🚘',
+    description: 'Tight car interior acoustics with punchy dashboard bass',
+    ffmpeg:
+      eq(highPass(30, 2), lowShelf(85, 6, 0.6), peak(220, -2, 1.0), peak(3000, 1.5, 0.9)) +
+      ',' +
+      reverb({ delays: [11, 19, 29], rt60: 0.35, wet: 0.12 }),
+    speedFactor: 1.0,
+    cpuLoad: 'Low'
+  },
+
+  next_room: {
+    name: 'Next Room / Hallway',
+    emoji: '🏠',
+    description: 'Sounds like the music is playing from another room down the hall',
+    ffmpeg:
+      eq(highPass(90, 2), lowPass(550, 2)) +
+      ',' +
+      reverb({ delays: [37, 67, 109], rt60: 1.4, wet: 0.3 }),
+    speedFactor: 1.0,
+    cpuLoad: 'Medium'
   }
 };
 

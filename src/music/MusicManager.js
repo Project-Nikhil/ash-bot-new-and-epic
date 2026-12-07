@@ -8,6 +8,7 @@ const config = require('../config');
 const guildSettings = require('./GuildSettings');
 const { Track } = require('./Track');
 const { AUDIO_FILTERS } = require('./filters');
+const { getLyrics } = require('./lyrics');
 
 class GuildQueue {
   constructor({ manager, guildId, voiceChannel, textChannel }) {
@@ -35,6 +36,12 @@ class GuildQueue {
     this.crossfadeSeconds = 0;
     this.crossfadeTimer = null;
     this.crossfading = false;
+    this.vcKaraoke = false;
+    this.vcKaraokeTimer = null;
+    this.vcKaraokeSynced = null;
+    this.vcKaraokeLastLine = '';
+    this.sleepTimer = null;
+    this.sleepFadeInterval = null;
     this.recentTracks = [];
     this.playbackStartTime = null;
     this.pausedAt = null;
@@ -50,6 +57,7 @@ class GuildQueue {
       if (saved.activeFilter) this.activeFilter = saved.activeFilter;
       if (typeof saved.autoDj === 'boolean') this.autoDj = saved.autoDj;
       if (typeof saved.crossfadeSeconds === 'number') this.crossfadeSeconds = saved.crossfadeSeconds;
+      if (typeof saved.vcKaraoke === 'boolean') this.vcKaraoke = saved.vcKaraoke;
     }
 
     this.player = createAudioPlayer();
@@ -333,6 +341,7 @@ class GuildQueue {
     this.isPaused = true;
     this.pausedAt = Date.now();
     this.clearCrossfadeTimer();
+    this.stopVcKaraoke();
     this.updateVoiceStatus(`⏸️ Paused: ${this.currentTrack.title}`);
     return true;
   }
@@ -350,6 +359,7 @@ class GuildQueue {
 
   stop(forceLeave = false) {
     this.clearCrossfadeTimer();
+    this.stopVcKaraoke();
     this.crossfading = false;
     this.recommendationRequest = null;
     this.tracks = [];
@@ -564,9 +574,125 @@ class GuildQueue {
   }
 
   updateVoiceStatusForTrack(track) {
-    if (!track) return this.updateVoiceStatus('');
+    if (!track) {
+      this.stopVcKaraoke();
+      return this.updateVoiceStatus('');
+    }
     const artist = track.uploader && track.uploader !== 'Unknown Artist' ? ` — ${track.uploader}` : '';
     this.updateVoiceStatus(`🎵 ${track.title}${artist}`);
+    if (this.vcKaraoke) {
+      this.startVcKaraoke(track);
+    }
+  }
+
+  setVcKaraoke(enabled) {
+    this.vcKaraoke = Boolean(enabled);
+    guildSettings.set(this.guildId, { vcKaraoke: this.vcKaraoke });
+    if (this.vcKaraoke && this.currentTrack && !this.isPaused) {
+      this.startVcKaraoke(this.currentTrack);
+    } else {
+      this.stopVcKaraoke();
+      if (this.currentTrack && !this.isPaused) {
+        this.updateVoiceStatusForTrack(this.currentTrack);
+      }
+    }
+    return this.vcKaraoke;
+  }
+
+  stopVcKaraoke() {
+    if (this.vcKaraokeTimer) {
+      clearInterval(this.vcKaraokeTimer);
+      this.vcKaraokeTimer = null;
+    }
+    this.vcKaraokeSynced = null;
+    this.vcKaraokeLastLine = '';
+  }
+
+  async startVcKaraoke(track) {
+    this.stopVcKaraoke();
+    if (!this.vcKaraoke || !track || this.destroyed) return;
+
+    try {
+      const data = await getLyrics(track.title, track.uploader);
+      if (this.destroyed || !this.vcKaraoke || this.currentTrack !== track) return;
+      if (!data?.synced || data.synced.length === 0) return;
+
+      this.vcKaraokeSynced = data.synced;
+      const tick = () => {
+        if (this.destroyed || !this.vcKaraoke || this.isPaused || this.currentTrack !== track || !this.vcKaraokeSynced) {
+          return;
+        }
+        const speed = AUDIO_FILTERS[this.activeFilter]?.speedFactor || 1.0;
+        const pos = this.getElapsedSeconds() * speed;
+
+        let active = null;
+        for (const item of this.vcKaraokeSynced) {
+          if (item.time <= pos) active = item;
+          else break;
+        }
+
+        if (active?.text && active.text !== this.vcKaraokeLastLine) {
+          this.vcKaraokeLastLine = active.text;
+          this.updateVoiceStatus(`🎤 ${active.text}`);
+        }
+      };
+
+      tick();
+      this.vcKaraokeTimer = setInterval(tick, 2500);
+    } catch (_) {}
+  }
+
+  setSleepTimer(minutes) {
+    this.cancelSleepTimer();
+    const totalMs = Math.max(1, minutes) * 60 * 1000;
+    const fadeDurationMs = Math.min(30000, Math.floor(totalMs / 2));
+    const waitBeforeFadeMs = Math.max(0, totalMs - fadeDurationMs);
+    const savedVolume = this.volume;
+
+    this.sleepTimer = setTimeout(() => {
+      if (this.destroyed) return;
+      const steps = 15;
+      const stepMs = Math.max(200, Math.floor(fadeDurationMs / steps));
+      let step = 0;
+
+      this.sleepFadeInterval = setInterval(() => {
+        if (this.destroyed) {
+          this.cancelSleepTimer();
+          return;
+        }
+        step += 1;
+        const factor = Math.max(0, 1 - step / steps);
+        if (this.currentResource?.volume) {
+          this.currentResource.volume.setVolume((savedVolume / 100) * factor);
+        }
+
+        if (step >= steps) {
+          this.cancelSleepTimer();
+          if (this.textChannel) {
+            this.textChannel.send('🌙 **Sleep timer finished.** Goodnight!').catch(() => {});
+          }
+          this.stop(false);
+          // Restore saved volume for next playback session
+          this.volume = savedVolume;
+          guildSettings.set(this.guildId, { volume: savedVolume });
+        }
+      }, stepMs);
+    }, waitBeforeFadeMs);
+  }
+
+  cancelSleepTimer() {
+    let hadTimer = false;
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+      hadTimer = true;
+    }
+    if (this.sleepFadeInterval) {
+      clearInterval(this.sleepFadeInterval);
+      this.sleepFadeInterval = null;
+      hadTimer = true;
+    }
+    return hadTimer;
   }
 
   updateVoiceStatus(status) {
@@ -588,6 +714,8 @@ class GuildQueue {
 
     this.resetIdleTimer();
     this.clearCrossfadeTimer();
+    this.stopVcKaraoke();
+    this.cancelSleepTimer();
     if (this.aloneTimer) { clearTimeout(this.aloneTimer); this.aloneTimer = null; }
     clearTimeout(this.disconnectTimer);
 

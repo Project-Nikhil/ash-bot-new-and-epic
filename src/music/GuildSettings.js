@@ -21,6 +21,7 @@ class GuildSettings {
       activeFilter: 'off',
       autoDj: false,
       crossfadeSeconds: 0,
+      vcKaraoke: false,
       savedQueue: [],
       lastPlaybackPosition: 0
     };

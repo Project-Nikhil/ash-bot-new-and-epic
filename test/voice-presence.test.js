@@ -164,6 +164,11 @@ test('slash commands control the same player through buffering, pause, skip and 
   assert.equal(queue.crossfadeSeconds, 5);
   await run('crossfade', false);
   assert.equal(queue.crossfadeSeconds, 0);
+  await run('vckaraoke', true);
+  assert.equal(queue.vcKaraoke, true);
+  await run('vckaraoke', false);
+  assert.equal(queue.vcKaraoke, false);
+  await run('sleep', 0);
   await run('stop');
   assert.equal(queue.player.state.status, 'idle');
   assert.equal(queue.destroyed, false);
